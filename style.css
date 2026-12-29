@@ -661,6 +661,11 @@ body::before {
   box-shadow: 0 12px 44px #07091080, 0 0 0 9px #b69aff0c;
   color: #c1a8ff;
 }
+.video-tile.is-speaking .avatar {
+  outline: 3px solid var(--green);
+  outline-offset: 4px;
+  box-shadow: 0 0 20px #41d6a380;
+}
 
 .controlbar {
   position: relative;

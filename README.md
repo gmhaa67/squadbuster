@@ -12,6 +12,8 @@ https://your-name.github.io/repository-name/
 
 Each visitor chooses a display name and optional profile photo on the welcome screen. People requesting to join appear in the host's **People** panel. The host must choose **Admit** before that participant's media call starts; **Decline** rejects the request. Guests can preview their profile and change their microphone or camera while waiting.
 
+The active speaker's profile photo gets a green outline that clears shortly after they stop speaking.
+
 ## Important limits
 
 Guest profiles are stored in that browser and are **not real accounts**—anyone can choose any display name. Rooms use PeerJS's public signaling service and the host's browser tab must stay open. Admission is enforced by the host app's peer-to-peer flow, not by a trusted server; don't use this as a high-security or confidential meeting system.

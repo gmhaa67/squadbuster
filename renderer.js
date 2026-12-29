@@ -40,11 +40,14 @@ const participantIds = new Set();
 const participantProfiles = new Map();
 const participantVideoStates = new Map();
 const participantScreenStates = new Map();
+const speakingMonitors = new Map();
 let peer = null;
 let localStream = null;
 let cameraTrack = null;
 let screenTrack = null;
 let placeholderVideoTrack = null;
+let speakingAudioContext = null;
+let speakingMonitorWarningShown = false;
 let isHost = false;
 let hasMeetingAccess = false;
 let hostPeerId = null;
@@ -158,6 +161,89 @@ function updateControls(active) {
   }
 }
 
+function stopSpeakingMonitor(peerId) {
+  const monitor = speakingMonitors.get(peerId);
+  if (!monitor) return;
+  cancelAnimationFrame(monitor.frameId);
+  monitor.source.disconnect();
+  monitor.analyser.disconnect();
+  speakingMonitors.delete(peerId);
+  const tile = getTile(peerId);
+  if (tile) tile.classList.remove('is-speaking');
+}
+
+function monitorSpeaking(peerId, stream) {
+  stopSpeakingMonitor(peerId);
+  const audioTracks = stream.getAudioTracks().filter((track) => track.readyState === 'live');
+  const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+  if (!audioTracks.length || !AudioContextConstructor) return;
+
+  let source;
+  let analyser;
+  let monitor;
+  try {
+    if (!speakingAudioContext || speakingAudioContext.state === 'closed') {
+      speakingAudioContext = new AudioContextConstructor();
+    }
+    source = speakingAudioContext.createMediaStreamSource(new MediaStream(audioTracks));
+    analyser = speakingAudioContext.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+
+    const samples = new Float32Array(analyser.fftSize);
+    monitor = { source, analyser, frameId: 0 };
+    let speaking = false;
+    let lastLoudAt = 0;
+    speakingMonitors.set(peerId, monitor);
+
+    if (speakingAudioContext.state === 'suspended') {
+      speakingAudioContext.resume().catch((error) => {
+        if (speakingMonitors.get(peerId) !== monitor || speakingMonitorWarningShown) return;
+        speakingMonitorWarningShown = true;
+        showToast(error.message || 'Speaker activity detection is unavailable.', true);
+      });
+    }
+
+    const updateSpeakingState = () => {
+      const tile = getTile(peerId);
+      if (!tile || speakingMonitors.get(peerId) !== monitor) {
+        stopSpeakingMonitor(peerId);
+        return;
+      }
+
+      analyser.getFloatTimeDomainData(samples);
+      let total = 0;
+      for (const sample of samples) total += sample * sample;
+      const level = Math.sqrt(total / samples.length);
+      const now = performance.now();
+      if (level >= 0.035) {
+        speaking = true;
+        lastLoudAt = now;
+      } else if (speaking && now - lastLoudAt > 250) {
+        speaking = false;
+      }
+      tile.classList.toggle('is-speaking', speaking);
+      monitor.frameId = requestAnimationFrame(updateSpeakingState);
+    };
+
+    monitor.frameId = requestAnimationFrame(updateSpeakingState);
+  } catch (error) {
+    if (monitor) stopSpeakingMonitor(peerId);
+    else {
+      if (source) source.disconnect();
+      if (analyser) analyser.disconnect();
+    }
+    if (!speakingMonitorWarningShown) {
+      speakingMonitorWarningShown = true;
+      showToast(error.message || 'Speaker activity detection is unavailable.', true);
+    }
+  }
+}
+
+function stopAllSpeakingMonitors() {
+  for (const peerId of speakingMonitors.keys()) stopSpeakingMonitor(peerId);
+}
+
 function makeTile(id, name, isLocal = false) {
   const tile = document.createElement('article');
   tile.className = 'video-tile';
@@ -226,6 +312,7 @@ function getTile(id) {
 function setTileStream(id, stream) {
   const tile = getTile(id);
   if (!tile) return;
+  monitorSpeaking(id, stream);
   const video = tile.querySelector('video');
   const videoTracks = stream.getVideoTracks();
   video.srcObject = videoTracks.length ? new MediaStream(videoTracks) : null;
@@ -421,6 +508,7 @@ function removeRemote(peerId) {
     calls.delete(peerId);
     call.close();
   }
+  stopSpeakingMonitor(peerId);
   const tile = getTile(peerId);
   if (tile) tile.remove();
   participantIds.delete(peerId);
@@ -518,6 +606,7 @@ function wireCall(peerId, call) {
   });
   call.on('close', () => {
     if (calls.get(peerId) === call) calls.delete(peerId);
+    stopSpeakingMonitor(peerId);
     const tile = getTile(peerId);
     if (tile) tile.remove();
   });
@@ -907,6 +996,7 @@ function leaveMeeting(showMessage = true) {
     peer.destroy();
     peer = null;
   }
+  stopAllSpeakingMonitors();
   stopLocalMedia();
   isHost = false;
   hasMeetingAccess = false;

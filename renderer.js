@@ -13,6 +13,8 @@ const cameraButton = document.getElementById('toggle-camera');
 const shareButton = document.getElementById('share-screen');
 const leaveButton = document.getElementById('leave-call');
 const videoGrid = document.getElementById('video-grid');
+const cameraStrip = document.getElementById('camera-strip');
+const shareStage = document.getElementById('share-stage');
 const welcomeCard = document.getElementById('welcome');
 const statusText = document.getElementById('status-text');
 const statusDot = document.getElementById('status-dot');
@@ -29,6 +31,14 @@ const participantPanel = document.getElementById('participants-panel');
 const participantList = document.getElementById('participant-list');
 const pendingList = document.getElementById('pending-list');
 const waitingSection = document.getElementById('waiting-section');
+const chatPanel = document.getElementById('chat-panel');
+const chatMessages = document.getElementById('chat-messages');
+const chatForm = document.getElementById('chat-form');
+const chatInput = document.getElementById('chat-input');
+const boardPanel = document.getElementById('board-panel');
+const boardCanvas = document.getElementById('board-canvas');
+const boardColorInput = document.getElementById('board-color');
+const reactionPicker = document.getElementById('reaction-picker');
 const approvalBanner = document.getElementById('approval-banner');
 const approvalTitle = document.getElementById('approval-title');
 const approvalCopy = document.getElementById('approval-copy');
@@ -40,6 +50,14 @@ const participantIds = new Set();
 const participantProfiles = new Map();
 const participantVideoStates = new Map();
 const participantScreenStates = new Map();
+const reactionTimers = new Map();
+const reactionCooldowns = new Map();
+const boardItems = new Map();
+const chatHistory = [];
+const REACTION_EMOJIS = ['👍', '👏', '😂', '❤️', '🎉', '😮'];
+const MAX_CHAT_HISTORY = 80;
+const MAX_BOARD_ITEMS = 120;
+const MAX_BOARD_POINTS = 200;
 const speakingMonitors = new Map();
 let peer = null;
 let localStream = null;
@@ -57,6 +75,8 @@ let toastTimer = null;
 let meetingClockTimer = null;
 let meetingStartedAt = 0;
 let meetingIntent = 'join';
+let boardTool = 'pen';
+let activeBoardStroke = null;
 let localProfile = {
   name: localStorage.getItem('squadcaster-name') || 'Guest',
   avatar: localStorage.getItem('squadcaster-avatar') || ''
@@ -138,11 +158,18 @@ function updateControls(active) {
   micButton.disabled = !active;
   cameraButton.disabled = !active;
   shareButton.disabled = !active || !hasMeetingAccess || sharingScreenPending;
+  document.getElementById('open-chat').disabled = !active || !hasMeetingAccess;
+  document.getElementById('open-board').disabled = !active || !hasMeetingAccess;
+  document.getElementById('open-reactions').disabled = !active || !hasMeetingAccess;
   document.getElementById('show-participants').disabled = !active || !hasMeetingAccess;
   document.getElementById('participant-count-button').disabled = !active || !hasMeetingAccess;
+  document.getElementById('clear-board').hidden = !active || !isHost;
   leaveButton.disabled = !active;
   copyButton.disabled = !active || !roomInput.value.trim();
   if (!active) {
+    chatPanel.hidden = true;
+    boardPanel.hidden = true;
+    reactionPicker.hidden = true;
     micButton.classList.remove('is-off');
     cameraButton.classList.remove('is-off');
     shareButton.classList.remove('is-off');
@@ -251,6 +278,19 @@ function stopAllSpeakingMonitors() {
   for (const peerId of speakingMonitors.keys()) stopSpeakingMonitor(peerId);
 }
 
+function updateStageLayout(tile) {
+  if (tile) {
+    const isSharingScreen = tile.classList.contains('sharing-screen');
+    (isSharingScreen ? shareStage : cameraStrip).appendChild(tile);
+  }
+  const hasScreenShare = Boolean(shareStage.querySelector('.video-tile.sharing-screen'));
+  const hasCameras = Boolean(cameraStrip.querySelector('.video-tile'));
+  videoGrid.classList.toggle('has-screen-share', hasScreenShare);
+  videoGrid.classList.toggle('no-cameras', hasScreenShare && !hasCameras);
+  boardPanel.classList.toggle('over-share', hasScreenShare);
+  boardPanel.classList.toggle('no-camera-share', hasScreenShare && !hasCameras);
+}
+
 function makeTile(id, name, isLocal = false) {
   const tile = document.createElement('article');
   tile.className = 'video-tile';
@@ -283,7 +323,13 @@ function makeTile(id, name, isLocal = false) {
 
   const label = document.createElement('span');
   label.className = 'participant-name';
-  label.textContent = name;
+  const nameText = document.createElement('span');
+  nameText.className = 'participant-name-text';
+  nameText.textContent = name;
+  const reaction = document.createElement('span');
+  reaction.className = 'participant-reaction';
+  reaction.hidden = true;
+  label.append(nameText, reaction);
 
   tile.append(avatar, video);
   if (!isLocal) {
@@ -308,7 +354,7 @@ function makeTile(id, name, isLocal = false) {
     tile.append(audio, enableAudio);
   }
   tile.appendChild(label);
-  videoGrid.appendChild(tile);
+  cameraStrip.appendChild(tile);
   return { tile, video };
 }
 
@@ -347,6 +393,7 @@ function setTileStream(id, stream) {
   tile.classList.toggle('sharing-screen', id === (peer && peer.id)
     ? Boolean(screenTrack)
     : Boolean(participantScreenStates.get(id)));
+  updateStageLayout(tile);
   if (videoTracks.length) {
     video.play().then(() => tile.classList.remove('video-paused')).catch((error) => {
       tile.classList.add('video-paused');
@@ -368,6 +415,7 @@ function setParticipantVideoState(peerId, enabled, sharingScreen = false) {
   if (tile) {
     tile.classList.toggle('has-video', Boolean(enabled));
     tile.classList.toggle('sharing-screen', Boolean(sharingScreen));
+    updateStageLayout(tile);
   }
 }
 
@@ -415,7 +463,7 @@ function setParticipantProfile(peerId, profile) {
   participantProfiles.set(peerId, safeProfile);
   const tile = getTile(peerId);
   if (tile) {
-    tile.querySelector('.participant-name').textContent = safeProfile.name;
+    tile.querySelector('.participant-name-text').textContent = safeProfile.name;
     const avatar = tile.querySelector('.avatar');
     if (safeProfile.avatar) {
       const image = document.createElement('img');
@@ -429,11 +477,40 @@ function setParticipantProfile(peerId, profile) {
   renderParticipantList();
 }
 
+function updateParticipantName(peerId, name) {
+  const profile = participantProfiles.get(peerId)
+    || (peerId === peer.id ? localProfile : { name: '', avatar: '' });
+  const updatedProfile = { ...profile, name };
+  if (peerId === peer.id) {
+    localProfile = updatedProfile;
+  }
+  setParticipantProfile(peerId, updatedProfile);
+}
+
+function renameParticipant(peerId) {
+  if (!isHost || !peer || (peerId !== peer.id && !participantIds.has(peerId))) return;
+  const profile = peerId === peer.id ? localProfile : participantProfiles.get(peerId);
+  if (!profile) return;
+  const name = window.prompt('Rename participant', profile.name);
+  if (name === null) return;
+  const safeName = name.trim().slice(0, 40);
+  if (!safeName) {
+    showToast('A participant name cannot be empty.', true);
+    return;
+  }
+  updateParticipantName(peerId, safeName);
+  broadcastToParticipants({ type: 'participant-renamed', peerId, name: safeName });
+}
+
 function renderParticipantList() {
   if (!participantList) return;
   participantList.replaceChildren();
   if (!peer) return;
-  const profiles = [{ id: peer.id, profile: localProfile, isYou: true }];
+  const profiles = [{
+    id: peer.id,
+    profile: participantProfiles.get(peer.id) || localProfile,
+    isYou: true
+  }];
   for (const id of participantIds) {
     profiles.push({
       id,
@@ -460,6 +537,14 @@ function renderParticipantList() {
     tag.className = 'participant-tag';
     tag.textContent = participant.isYou ? 'You' : '';
     item.append(avatar, name, tag);
+    if (isHost) {
+      const renameButton = document.createElement('button');
+      renameButton.className = 'rename-participant';
+      renameButton.type = 'button';
+      renameButton.dataset.peerId = participant.id;
+      renameButton.textContent = 'Rename';
+      item.appendChild(renameButton);
+    }
     participantList.appendChild(item);
   }
 }
@@ -518,13 +603,17 @@ function removeRemote(peerId) {
   stopSpeakingMonitor(peerId);
   const tile = getTile(peerId);
   if (tile) tile.remove();
+  const reactionTimer = reactionTimers.get(peerId);
+  if (reactionTimer) window.clearTimeout(reactionTimer);
+  reactionTimers.delete(peerId);
   participantIds.delete(peerId);
   participantProfiles.delete(peerId);
   participantVideoStates.delete(peerId);
   participantScreenStates.delete(peerId);
+  updateStageLayout(null);
   updateParticipantCount();
   if (participantIds.size === 0 && peer && !isHost) setStatus('Waiting for others...', 'waiting');
-  if (videoGrid.children.length === 0) videoGrid.appendChild(welcomeCard);
+  if (!videoGrid.querySelector('.video-tile')) cameraStrip.appendChild(welcomeCard);
 }
 
 function outgoingStream() {
@@ -614,8 +703,12 @@ function wireCall(peerId, call) {
   call.on('close', () => {
     if (calls.get(peerId) === call) calls.delete(peerId);
     stopSpeakingMonitor(peerId);
+    const reactionTimer = reactionTimers.get(peerId);
+    if (reactionTimer) window.clearTimeout(reactionTimer);
+    reactionTimers.delete(peerId);
     const tile = getTile(peerId);
     if (tile) tile.remove();
+    updateStageLayout(null);
   });
   call.on('error', (error) => {
     showToast(`Call connection failed: ${error.message || 'unknown error'}`, true);
@@ -633,6 +726,18 @@ function currentRoster(excludedPeerId = '') {
     }));
 }
 
+function sendParticipantRoster(connection, excludedPeerId = '') {
+  if (!connection.open) return;
+  connection.send({
+    type: 'roster',
+    participants: currentRoster(excludedPeerId),
+    chatHistory: chatHistory.slice(-MAX_CHAT_HISTORY)
+  });
+  for (const item of boardItems.values()) {
+    if (connection.open) connection.send({ type: 'board-item', item });
+  }
+}
+
 function approvePendingRequest(peerId) {
   const request = pendingRequests.get(peerId);
   if (!isHost || !request) return;
@@ -647,7 +752,7 @@ function approvePendingRequest(peerId) {
   participantIds.add(peerId);
   pendingRequests.delete(peerId);
   updateParticipantCount();
-  request.connection.send({ type: 'roster', participants: currentRoster(peerId) });
+  sendParticipantRoster(request.connection, peerId);
   setStatus('In a call', 'live');
 }
 
@@ -688,6 +793,360 @@ function declinePendingRequest(peerId) {
   showToast('Join request declined.');
 }
 
+function broadcastToParticipants(message) {
+  for (const [peerId, connection] of dataConnections) {
+    if (participantIds.has(peerId) && connection.open) connection.send(message);
+  }
+}
+
+function sendToHost(message) {
+  const connection = dataConnections.get(hostPeerId);
+  if (!connection || !connection.open) {
+    showToast('Could not reach the meeting host.', true);
+    return false;
+  }
+  connection.send(message);
+  return true;
+}
+
+function createEventId() {
+  return `${peer.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function renderChatHistory() {
+  chatMessages.replaceChildren();
+  if (!chatHistory.length) {
+    const empty = document.createElement('li');
+    empty.className = 'chat-empty';
+    empty.textContent = 'Messages in this meeting appear here.';
+    chatMessages.appendChild(empty);
+    return;
+  }
+  for (const entry of chatHistory) {
+    const item = document.createElement('li');
+    item.className = `chat-message${entry.authorId === (peer && peer.id) ? ' is-you' : ''}`;
+    const author = document.createElement('strong');
+    author.textContent = entry.authorName;
+    const body = document.createElement('p');
+    body.textContent = entry.body;
+    item.append(author, body);
+    chatMessages.appendChild(item);
+  }
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+function appendChatMessage(entry) {
+  if (!entry || typeof entry.body !== 'string' || typeof entry.authorName !== 'string') return;
+  chatHistory.push({
+    authorId: typeof entry.authorId === 'string' ? entry.authorId : '',
+    authorName: entry.authorName.slice(0, 40),
+    body: entry.body.slice(0, 500)
+  });
+  if (chatHistory.length > MAX_CHAT_HISTORY) chatHistory.shift();
+  renderChatHistory();
+}
+
+function loadChatHistory(entries) {
+  if (!Array.isArray(entries)) return;
+  chatHistory.length = 0;
+  for (const entry of entries.slice(-MAX_CHAT_HISTORY)) appendChatMessage(entry);
+  renderChatHistory();
+}
+
+function sendChatMessage(rawBody) {
+  const body = rawBody.trim().slice(0, 500);
+  if (!body || !hasMeetingAccess) return;
+  if (!isHost) {
+    sendToHost({ type: 'chat-send', body });
+    return;
+  }
+  const message = {
+    type: 'chat-event',
+    authorId: peer.id,
+    authorName: localProfile.name,
+    body
+  };
+  appendChatMessage(message);
+  broadcastToParticipants(message);
+}
+
+function showReaction(peerId, emoji) {
+  if (!REACTION_EMOJIS.includes(emoji)) return;
+  const tile = getTile(peerId);
+  if (!tile) return;
+  const reaction = tile.querySelector('.participant-reaction');
+  if (!reaction) return;
+  reaction.textContent = emoji;
+  reaction.hidden = false;
+  const previousTimer = reactionTimers.get(peerId);
+  if (previousTimer) window.clearTimeout(previousTimer);
+  reactionTimers.set(peerId, window.setTimeout(() => {
+    reaction.hidden = true;
+    reactionTimers.delete(peerId);
+  }, 5000));
+}
+
+function sendReaction(emoji) {
+  if (!REACTION_EMOJIS.includes(emoji) || !hasMeetingAccess) return;
+  if (!isHost) {
+    sendToHost({ type: 'reaction-send', emoji });
+    return;
+  }
+  showReaction(peer.id, emoji);
+  broadcastToParticipants({ type: 'reaction-event', peerId: peer.id, emoji });
+}
+
+function makeBoardItemId() {
+  return createEventId();
+}
+
+function normalizeBoardItem(input, authorId, authorName, id) {
+  if (!input || (input.type !== 'stroke' && input.type !== 'text')) return null;
+  const safeAuthorName = typeof authorName === 'string' ? authorName.slice(0, 40) : 'Participant';
+  const color = typeof input.color === 'string' && /^#[\da-f]{6}$/i.test(input.color)
+    ? input.color
+    : '#f4c95d';
+  if (input.type === 'text') {
+    if (typeof input.text !== 'string') return null;
+    const text = input.text.trim().slice(0, 240);
+    if (!text || !Number.isFinite(input.x) || !Number.isFinite(input.y)) return null;
+    return {
+      id,
+      authorId,
+      authorName: safeAuthorName,
+      type: 'text',
+      text,
+      x: Math.max(0, Math.min(1, input.x)),
+      y: Math.max(0, Math.min(1, input.y)),
+      color
+    };
+  }
+  if (!Array.isArray(input.points) || !input.points.length) return null;
+  const points = input.points.slice(0, MAX_BOARD_POINTS)
+    .filter((point) => point && Number.isFinite(point.x) && Number.isFinite(point.y))
+    .map((point) => ({
+      x: Math.max(0, Math.min(1, point.x)),
+      y: Math.max(0, Math.min(1, point.y))
+    }));
+  if (!points.length) return null;
+  return {
+    id,
+    authorId,
+    authorName: safeAuthorName,
+    type: 'stroke',
+    points,
+    color
+  };
+}
+
+function drawBoardItem(context, item, width, height) {
+  context.strokeStyle = item.color;
+  context.fillStyle = item.color;
+  if (item.type === 'text') {
+    context.font = '600 22px system-ui, sans-serif';
+    context.fillText(item.text, item.x * width, item.y * height, width * 0.8);
+    return;
+  }
+  if (!item.points.length) return;
+  context.beginPath();
+  context.lineWidth = 4;
+  context.lineCap = 'round';
+  context.lineJoin = 'round';
+  context.moveTo(item.points[0].x * width, item.points[0].y * height);
+  for (const point of item.points.slice(1)) {
+    context.lineTo(point.x * width, point.y * height);
+  }
+  context.stroke();
+}
+
+function drawBoard() {
+  const bounds = boardCanvas.getBoundingClientRect();
+  const context = boardCanvas.getContext('2d');
+  if (!context || !bounds.width || !bounds.height) return;
+  const scale = window.devicePixelRatio || 1;
+  const width = Math.round(bounds.width * scale);
+  const height = Math.round(bounds.height * scale);
+  if (boardCanvas.width !== width || boardCanvas.height !== height) {
+    boardCanvas.width = width;
+    boardCanvas.height = height;
+  }
+  context.setTransform(scale, 0, 0, scale, 0, 0);
+  context.clearRect(0, 0, bounds.width, bounds.height);
+  for (const item of boardItems.values()) drawBoardItem(context, item, bounds.width, bounds.height);
+  if (activeBoardStroke) drawBoardItem(context, activeBoardStroke, bounds.width, bounds.height);
+}
+
+function revealSharedBoard() {
+  boardPanel.hidden = false;
+  chatPanel.hidden = true;
+  participantPanel.hidden = true;
+  boardPanel.classList.toggle('over-share', videoGrid.classList.contains('has-screen-share'));
+  boardPanel.classList.toggle('no-camera-share', videoGrid.classList.contains('no-cameras'));
+  window.requestAnimationFrame(drawBoard);
+}
+
+function boardPoint(event) {
+  const bounds = boardCanvas.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),
+    y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height))
+  };
+}
+
+function findBoardItemAt(point) {
+  const bounds = boardCanvas.getBoundingClientRect();
+  const x = point.x * bounds.width;
+  const y = point.y * bounds.height;
+  const items = [...boardItems.values()].reverse();
+  for (const item of items) {
+    if (item.type === 'text') {
+      const left = item.x * bounds.width;
+      const top = item.y * bounds.height - 24;
+      const right = left + Math.min(item.text.length * 14, bounds.width * 0.8);
+      if (x >= left - 12 && x <= right + 12 && y >= top - 8 && y <= top + 18) return item;
+      continue;
+    }
+    for (const strokePoint of item.points) {
+      if (Math.hypot(x - strokePoint.x * bounds.width, y - strokePoint.y * bounds.height) < 22) return item;
+    }
+  }
+  return null;
+}
+
+function commitBoardItem(input) {
+  if (!hasMeetingAccess) return;
+  if (isHost) {
+    if (boardItems.size >= MAX_BOARD_ITEMS) {
+      showToast('The shared board is full. Erase an item before adding more.', true);
+      return;
+    }
+    const item = normalizeBoardItem(input, peer.id, localProfile.name, makeBoardItemId());
+    if (!item) return;
+    boardItems.set(item.id, item);
+    revealSharedBoard();
+    drawBoard();
+    broadcastToParticipants({ type: 'board-item', item });
+    return;
+  }
+  sendToHost({ type: 'board-item-send', item: input });
+}
+
+function acceptBoardItem(senderId, input) {
+  if (boardItems.size >= MAX_BOARD_ITEMS) return;
+  const profile = participantProfiles.get(senderId);
+  if (!profile) return;
+  const item = normalizeBoardItem(input, senderId, profile.name, makeBoardItemId());
+  if (!item) return;
+  boardItems.set(item.id, item);
+  revealSharedBoard();
+  drawBoard();
+  broadcastToParticipants({ type: 'board-item', item });
+}
+
+function deleteBoardItem(itemId) {
+  const item = boardItems.get(itemId);
+  if (!item) return;
+  if (isHost) {
+    boardItems.delete(itemId);
+    drawBoard();
+    broadcastToParticipants({ type: 'board-item-deleted', itemId });
+  } else if (item.authorId === peer.id) {
+    sendToHost({ type: 'board-item-delete', itemId });
+  } else {
+    showToast('You can erase your own marks. The host can erase anyone’s.', true);
+  }
+}
+
+function clearSharedBoard() {
+  if (!isHost || !boardItems.size) return;
+  if (!window.confirm('Clear every drawing and text item from the shared board?')) return;
+  boardItems.clear();
+  drawBoard();
+  broadcastToParticipants({ type: 'board-cleared' });
+}
+
+function handleSessionFeatureMessage(message, senderId) {
+  if (isHost) {
+    if (!participantIds.has(senderId)) return false;
+    if (message.type === 'chat-send' && typeof message.body === 'string') {
+      const body = message.body.trim().slice(0, 500);
+      const profile = participantProfiles.get(senderId);
+      if (body && profile) {
+        const event = { type: 'chat-event', authorId: senderId, authorName: profile.name, body };
+        appendChatMessage(event);
+        broadcastToParticipants(event);
+      }
+      return true;
+    }
+    if (message.type === 'reaction-send') {
+      const now = Date.now();
+      if (REACTION_EMOJIS.includes(message.emoji) && now - (reactionCooldowns.get(senderId) || 0) > 400) {
+        reactionCooldowns.set(senderId, now);
+        showReaction(senderId, message.emoji);
+        broadcastToParticipants({ type: 'reaction-event', peerId: senderId, emoji: message.emoji });
+      }
+      return true;
+    }
+    if (message.type === 'board-item-send') {
+      acceptBoardItem(senderId, message.item);
+      return true;
+    }
+    if (message.type === 'board-item-delete' && typeof message.itemId === 'string') {
+      const item = boardItems.get(message.itemId);
+      if (item && item.authorId === senderId) {
+        boardItems.delete(message.itemId);
+        drawBoard();
+        broadcastToParticipants({ type: 'board-item-deleted', itemId: message.itemId });
+      }
+      return true;
+    }
+    return false;
+  }
+
+  if (senderId !== hostPeerId || !hasMeetingAccess) return false;
+  if (message.type === 'chat-event') {
+    appendChatMessage(message);
+    return true;
+  }
+  if (message.type === 'participant-renamed' && typeof message.peerId === 'string' && typeof message.name === 'string') {
+    if (message.peerId === peer.id || participantIds.has(message.peerId)) {
+      updateParticipantName(message.peerId, message.name.trim().slice(0, 40));
+    }
+    return true;
+  }
+  if (message.type === 'reaction-event') {
+    if (typeof message.peerId === 'string' && (message.peerId === hostPeerId || participantIds.has(message.peerId))) {
+      showReaction(message.peerId, message.emoji);
+    }
+    return true;
+  }
+  if (message.type === 'board-item') {
+    if (boardItems.size < MAX_BOARD_ITEMS || boardItems.has(message.item && message.item.id)) {
+      const item = message.item;
+      if (item && typeof item.id === 'string' && typeof item.authorId === 'string') {
+        const clean = normalizeBoardItem(item, item.authorId, item.authorName || 'Participant', item.id);
+        if (clean) {
+          boardItems.set(clean.id, clean);
+          revealSharedBoard();
+          drawBoard();
+        }
+      }
+    }
+    return true;
+  }
+  if (message.type === 'board-item-deleted' && typeof message.itemId === 'string') {
+    boardItems.delete(message.itemId);
+    drawBoard();
+    return true;
+  }
+  if (message.type === 'board-cleared') {
+    boardItems.clear();
+    drawBoard();
+    return true;
+  }
+  return false;
+}
+
 function handleRoomMessage(message, senderId = '') {
   if (!message || typeof message.type !== 'string') return;
 
@@ -696,7 +1155,7 @@ function handleRoomMessage(message, senderId = '') {
     if (!joiningConnection || !joiningConnection.open) return;
     setParticipantProfile(senderId, message.profile);
     if (participantIds.has(senderId)) {
-      joiningConnection.send({ type: 'roster', participants: currentRoster(senderId) });
+      sendParticipantRoster(joiningConnection, senderId);
       return;
     }
     pendingRequests.set(senderId, {
@@ -736,6 +1195,7 @@ function handleRoomMessage(message, senderId = '') {
     && (Array.isArray(message.participants) || Array.isArray(message.peerIds))) {
     hasMeetingAccess = true;
     setApprovalBanner(false);
+    loadChatHistory(message.chatHistory);
     const roster = message.participants || message.peerIds.map((peerId) => ({ peerId }));
     for (const entry of roster) {
       const memberId = typeof entry === 'string' ? entry : entry.peerId;
@@ -768,6 +1228,8 @@ function handleRoomMessage(message, senderId = '') {
     updateParticipantCount();
     return;
   }
+
+  if (handleSessionFeatureMessage(message, senderId)) return;
 
   const validMediaState = isHost
     ? message.peerId === senderId && (participantIds.has(senderId) || pendingRequests.has(senderId))
@@ -994,11 +1456,18 @@ function leaveMeeting(showMessage = true) {
   dataConnections.clear();
   for (const call of calls.values()) call.close();
   calls.clear();
+  for (const timer of reactionTimers.values()) window.clearTimeout(timer);
+  reactionTimers.clear();
+  reactionCooldowns.clear();
   pendingRequests.clear();
   participantIds.clear();
   participantProfiles.clear();
   participantVideoStates.clear();
   participantScreenStates.clear();
+  chatHistory.length = 0;
+  boardItems.clear();
+  renderChatHistory();
+  drawBoard();
   if (peer) {
     peer.destroy();
     peer = null;
@@ -1010,7 +1479,9 @@ function leaveMeeting(showMessage = true) {
   hostPeerId = null;
   joining = false;
   setApprovalBanner(false);
-  videoGrid.replaceChildren(welcomeCard);
+  cameraStrip.replaceChildren(welcomeCard);
+  shareStage.replaceChildren();
+  videoGrid.classList.remove('has-screen-share', 'no-cameras');
   participantPanel.hidden = true;
   document.getElementById('show-participants').setAttribute('aria-expanded', 'false');
   roomInput.value = '';
@@ -1294,6 +1765,12 @@ pendingList.addEventListener('click', (event) => {
 });
 const toggleParticipants = () => {
   participantPanel.hidden = !participantPanel.hidden;
+  if (!participantPanel.hidden) {
+    chatPanel.hidden = true;
+    boardPanel.hidden = true;
+    reactionPicker.hidden = true;
+    document.getElementById('open-reactions').setAttribute('aria-expanded', 'false');
+  }
   document.getElementById('show-participants').setAttribute('aria-expanded', String(!participantPanel.hidden));
 };
 document.getElementById('show-participants').addEventListener('click', toggleParticipants);
@@ -1302,6 +1779,104 @@ document.getElementById('close-participants').addEventListener('click', () => {
   participantPanel.hidden = true;
   document.getElementById('show-participants').setAttribute('aria-expanded', 'false');
 });
+participantList.addEventListener('click', (event) => {
+  const button = event.target.closest('button.rename-participant[data-peer-id]');
+  if (button) renameParticipant(button.dataset.peerId);
+});
+
+document.getElementById('open-chat').addEventListener('click', () => {
+  chatPanel.hidden = !chatPanel.hidden;
+  if (!chatPanel.hidden) {
+    participantPanel.hidden = true;
+    boardPanel.hidden = true;
+    reactionPicker.hidden = true;
+    document.getElementById('open-reactions').setAttribute('aria-expanded', 'false');
+    renderChatHistory();
+    chatInput.focus();
+  }
+});
+document.getElementById('close-chat').addEventListener('click', () => { chatPanel.hidden = true; });
+chatForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  sendChatMessage(chatInput.value);
+  chatInput.value = '';
+});
+
+document.getElementById('open-board').addEventListener('click', () => {
+  boardPanel.hidden = !boardPanel.hidden;
+  if (!boardPanel.hidden) {
+    participantPanel.hidden = true;
+    chatPanel.hidden = true;
+    reactionPicker.hidden = true;
+    document.getElementById('open-reactions').setAttribute('aria-expanded', 'false');
+    boardPanel.classList.toggle('over-share', videoGrid.classList.contains('has-screen-share'));
+    boardPanel.classList.toggle('no-camera-share', videoGrid.classList.contains('no-cameras'));
+    window.requestAnimationFrame(drawBoard);
+  }
+});
+document.getElementById('close-board').addEventListener('click', () => { boardPanel.hidden = true; });
+boardPanel.querySelector('.board-tools').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-board-tool]');
+  if (!button) return;
+  boardTool = button.dataset.boardTool;
+  for (const toolButton of boardPanel.querySelectorAll('button[data-board-tool]')) {
+    const selected = toolButton === button;
+    toolButton.classList.toggle('is-active', selected);
+    toolButton.setAttribute('aria-pressed', String(selected));
+  }
+});
+document.getElementById('clear-board').addEventListener('click', clearSharedBoard);
+document.getElementById('open-reactions').addEventListener('click', () => {
+  reactionPicker.hidden = !reactionPicker.hidden;
+  document.getElementById('open-reactions').setAttribute('aria-expanded', String(!reactionPicker.hidden));
+});
+reactionPicker.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-reaction]');
+  if (!button) return;
+  sendReaction(button.dataset.reaction);
+  reactionPicker.hidden = true;
+  document.getElementById('open-reactions').setAttribute('aria-expanded', 'false');
+});
+
+boardCanvas.addEventListener('pointerdown', (event) => {
+  if (!peer || !hasMeetingAccess) return;
+  const point = boardPoint(event);
+  if (boardTool === 'erase') {
+    const item = findBoardItemAt(point);
+    if (item) deleteBoardItem(item.id);
+    return;
+  }
+  if (boardTool === 'text') {
+    const text = window.prompt('Text to add to the shared board');
+    if (text && text.trim()) {
+      commitBoardItem({ type: 'text', text, x: point.x, y: point.y, color: boardColorInput.value });
+    }
+    return;
+  }
+  activeBoardStroke = { type: 'stroke', points: [point], color: boardColorInput.value };
+  boardCanvas.setPointerCapture(event.pointerId);
+  drawBoard();
+});
+boardCanvas.addEventListener('pointermove', (event) => {
+  if (!activeBoardStroke || activeBoardStroke.points.length >= MAX_BOARD_POINTS) return;
+  const point = boardPoint(event);
+  const previous = activeBoardStroke.points[activeBoardStroke.points.length - 1];
+  if (Math.hypot(point.x - previous.x, point.y - previous.y) > 0.002) {
+    activeBoardStroke.points.push(point);
+    drawBoard();
+  }
+});
+const finishBoardStroke = () => {
+  if (!activeBoardStroke) return;
+  if (activeBoardStroke.points.length === 1) activeBoardStroke.points.push(activeBoardStroke.points[0]);
+  const item = activeBoardStroke;
+  activeBoardStroke = null;
+  drawBoard();
+  commitBoardItem(item);
+};
+boardCanvas.addEventListener('pointerup', finishBoardStroke);
+boardCanvas.addEventListener('pointercancel', finishBoardStroke);
+window.addEventListener('resize', drawBoard);
 
 roomInput.addEventListener('input', () => {
   copyButton.disabled = !peer || !roomInput.value.trim();

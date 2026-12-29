@@ -14,6 +14,8 @@ Each visitor chooses a display name and optional profile photo on the welcome sc
 
 The active speaker's profile photo gets a green outline that clears shortly after they stop speaking.
 
+Meetings also include session chat, a shared whiteboard that can be used to annotate shared screens, and emoji reactions shown beside a participant's name for five seconds. The host can rename participants and erase anyone's board marks; participants can erase their own. While someone shares a screen, the shared content takes the main stage and participant cameras move to a strip on the left.
+
 ## Important limits
 
 Guest profiles are stored in that browser and are **not real accounts**—anyone can choose any display name. Rooms use PeerJS's public signaling service and the host's browser tab must stay open. Admission is enforced by the host app's peer-to-peer flow, not by a trusted server; don't use this as a high-security or confidential meeting system.

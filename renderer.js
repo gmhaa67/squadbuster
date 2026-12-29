@@ -167,6 +167,7 @@ function stopSpeakingMonitor(peerId) {
   cancelAnimationFrame(monitor.frameId);
   monitor.source.disconnect();
   monitor.analyser.disconnect();
+  monitor.mutedOutput.disconnect();
   speakingMonitors.delete(peerId);
   const tile = getTile(peerId);
   if (tile) tile.classList.remove('is-speaking');
@@ -180,6 +181,7 @@ function monitorSpeaking(peerId, stream) {
 
   let source;
   let analyser;
+  let mutedOutput;
   let monitor;
   try {
     if (!speakingAudioContext || speakingAudioContext.state === 'closed') {
@@ -187,11 +189,15 @@ function monitorSpeaking(peerId, stream) {
     }
     source = speakingAudioContext.createMediaStreamSource(new MediaStream(audioTracks));
     analyser = speakingAudioContext.createAnalyser();
+    mutedOutput = speakingAudioContext.createGain();
+    mutedOutput.gain.value = 0;
     analyser.fftSize = 512;
     source.connect(analyser);
+    analyser.connect(mutedOutput);
+    mutedOutput.connect(speakingAudioContext.destination);
 
     const samples = new Float32Array(analyser.fftSize);
-    monitor = { source, analyser, frameId: 0 };
+    monitor = { source, analyser, mutedOutput, frameId: 0 };
     let speaking = false;
     let lastLoudAt = 0;
     speakingMonitors.set(peerId, monitor);
@@ -232,6 +238,7 @@ function monitorSpeaking(peerId, stream) {
     else {
       if (source) source.disconnect();
       if (analyser) analyser.disconnect();
+      if (mutedOutput) mutedOutput.disconnect();
     }
     if (!speakingMonitorWarningShown) {
       speakingMonitorWarningShown = true;

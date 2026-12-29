@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self'; connect-src 'self' https: wss:; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:;"
+    >
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0b0d12">
+    <title>Squadcaster</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <section id="profile-screen" class="profile-screen" aria-label="Choose your meeting profile">
+      <section class="profile-card" aria-labelledby="profile-heading">
+        <a class="brand profile-brand" href="#" aria-label="Squadcaster">
+          <span class="brand-mark" aria-hidden="true">S</span>
+          <span>squad<span class="brand-accent">caster</span></span>
+        </a>
+        <span class="profile-kicker"><i></i> YOUR SQUAD, YOUR SPACE</span>
+        <h1 id="profile-heading">Set your profile.</h1>
+        <p id="profile-description">Choose how your squad will see you before you enter the stage.</p>
+        <form id="profile-form" class="profile-form">
+          <label class="field-label" for="entry-name">Your name</label>
+          <input id="entry-name" class="name-input" type="text" maxlength="40" autocomplete="name" placeholder="How should we call you?" required>
+          <label class="field-label" for="entry-photo">Profile photo <span>(optional)</span></label>
+          <input id="entry-photo" class="photo-input" type="file" accept="image/*">
+          <button id="profile-submit" class="button button-primary profile-submit" type="submit">Continue</button>
+        </form>
+        <p class="profile-footnote">No account or password needed. Hosts still approve every request to join.</p>
+      </section>
+    </section>
+
+    <main id="app-shell" class="app-shell" hidden>
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="Squadcaster home">
+          <span class="brand-mark" aria-hidden="true">S</span>
+          <span>squad<span class="brand-accent">caster</span></span>
+        </a>
+
+        <div class="room-tools">
+          <div class="header-presence"><i></i><span id="header-status">Ready when you are</span></div>
+          <div class="room-code">
+            <label for="room-id">Meeting ID</label>
+            <input id="room-id" type="text" placeholder="Create or paste an ID" autocomplete="off" spellcheck="false">
+            <button id="copy-room" class="icon-button" type="button" title="Copy Meeting ID" aria-label="Copy Meeting ID" disabled>
+              <span aria-hidden="true">▢</span>
+            </button>
+          </div>
+          <button id="join-room" class="button button-outline" type="button">Join meeting</button>
+          <button id="create-room" class="button button-primary" type="button">＋ New meeting</button>
+          <button id="change-profile" class="button button-outline change-profile" type="button">Change profile</button>
+        </div>
+      </header>
+
+      <section class="meeting-area" aria-label="Meeting">
+        <div id="video-grid" class="video-grid">
+          <section id="welcome" class="welcome-card">
+            <div class="welcome-icon" aria-hidden="true">
+              <svg viewBox="0 0 64 64" role="presentation">
+                <rect x="7" y="16" width="36" height="32" rx="8"></rect>
+                <path d="m43 26 14-8v28l-14-8z"></path>
+              </svg>
+            </div>
+            <span class="welcome-kicker"><i></i> YOUR PRIVATE STAGE IS READY</span>
+            <h1>Make the room<br>feel like <span>game day.</span></h1>
+            <p>Bring your squad together with crisp video, instant screen sharing, and a space built to keep everyone in sync.</p>
+            <button id="welcome-create" class="button button-primary welcome-create" type="button"><span aria-hidden="true">＋</span> Start a new room</button>
+            <div class="welcome-features">
+              <span><i>01</i> One-click screen share</span>
+              <span><i>02</i> Host-approved entry</span>
+              <span><i>03</i> No account required</span>
+            </div>
+            <span class="connection-note"><i></i> Low-latency peer connection <span class="feature-divider">/</span> Host stays online</span>
+          </section>
+        </div>
+        <div class="stage-hud">
+          <span class="stage-live"><i></i> STAGE</span>
+          <span class="stage-clock" id="meeting-duration">00:00</span>
+        </div>
+        <div id="approval-banner" class="approval-banner" role="status" aria-live="polite" hidden>
+          <span class="approval-spinner" aria-hidden="true"></span>
+          <div><strong id="approval-title">Waiting for the host</strong><span id="approval-copy">The host has been notified. Keep this page open.</span></div>
+        </div>
+        <aside id="participants-panel" class="participants-panel" aria-label="Meeting participants" hidden>
+          <div class="panel-heading">
+            <div><h2>People</h2><span id="panel-count">0 people</span></div>
+            <button id="close-participants" class="icon-button" type="button" aria-label="Close participants">×</button>
+          </div>
+          <section id="waiting-section" class="waiting-section" hidden>
+            <div class="waiting-heading"><h3>Requests to join</h3><span id="waiting-count">0</span></div>
+            <ul id="pending-list" class="participant-list pending-list"></ul>
+          </section>
+          <ul id="participant-list" class="participant-list"></ul>
+          <button id="invite-people" class="button button-primary invite-button" type="button">＋ Invite people</button>
+        </aside>
+        <div id="toast" class="toast" role="status" aria-live="polite"></div>
+      </section>
+
+      <footer class="controlbar">
+        <div class="meeting-status">
+          <span id="status-dot" class="status-dot"></span>
+          <span id="status-text">Not in a call</span>
+          <span class="status-divider"></span>
+          <span class="secure-badge"><span aria-hidden="true">⌑</span> Peer-to-peer</span>
+        </div>
+
+        <div class="call-controls" aria-label="Call controls">
+          <button id="toggle-mic" class="control-button" type="button" disabled>
+            <span class="control-icon" aria-hidden="true">♩</span>
+            <span id="mic-label">Mute</span>
+          </button>
+          <button id="toggle-camera" class="control-button" type="button" disabled>
+            <span class="control-icon" aria-hidden="true">▣</span>
+            <span id="camera-label">Stop video</span>
+          </button>
+          <button id="share-screen" class="control-button share-control" type="button" disabled>
+            <span class="control-icon" aria-hidden="true">▱</span>
+            <span id="share-label">Share screen</span>
+          </button>
+          <button id="show-participants" class="control-button" type="button" disabled aria-expanded="false">
+            <span class="control-icon" aria-hidden="true">♟</span>
+            <span>People</span>
+          </button>
+          <button id="leave-call" class="control-button control-leave" type="button" disabled>
+            <span class="control-icon" aria-hidden="true">↪</span>
+            <span>Leave</span>
+          </button>
+        </div>
+
+        <button id="participant-count-button" class="participant-count" type="button" disabled aria-label="Show participants">
+          <span aria-hidden="true">●</span> <span id="participant-count">0</span> <span id="participant-count-label">people</span>
+        </button>
+      </footer>
+
+    </main>
+
+    <dialog id="prejoin-dialog" class="prejoin-dialog">
+      <form id="prejoin-form" method="dialog">
+        <button id="close-prejoin" class="dialog-close icon-button" type="button" aria-label="Close">×</button>
+        <span class="dialog-eyebrow">SQUADCASTER MEETING</span>
+        <h2 id="prejoin-title">Ready to join?</h2>
+        <p class="dialog-copy">Choose how you want to show up. You can change these anytime.</p>
+        <label class="field-label" for="display-name">Your name</label>
+        <input id="display-name" class="name-input" type="text" maxlength="40" autocomplete="name" placeholder="Enter your name" required>
+        <label class="field-label" for="profile-photo">Profile photo <span>(optional)</span></label>
+        <input id="profile-photo" class="photo-input" type="file" accept="image/*">
+        <div class="media-options">
+          <label><input id="prejoin-mic" type="checkbox" checked><span class="option-icon">♩</span><span>Microphone on</span></label>
+          <label><input id="prejoin-camera" type="checkbox" checked><span class="option-icon">▣</span><span>Camera on</span></label>
+        </div>
+        <button id="start-meeting" class="button button-primary start-button" type="submit">Join meeting</button>
+      </form>
+    </dialog>
+
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <script src="renderer.js"></script>
+  </body>
+</html>
